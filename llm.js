@@ -1,17 +1,21 @@
-const OpenAI = require("openai");
-require("dotenv").config();
+// lib/LLM.js
+import OpenAI from "openai";
+import dotenv from "dotenv";
+dotenv.config();
 
-const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
-const GITHUB_BASE = process.env.GITHUB_LLM_BASE || "https://models.github.ai/inference";
-const GITHUB_MODEL = process.env.GITHUB_MODEL || "openai/gpt-4.1";
-
-if (!GITHUB_TOKEN) {
-  console.warn("Warning: GITHUB_TOKEN not set — LLM calls will fail until you set it.");
+// ✅ OpenRouter Config
+const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
+if (!OPENROUTER_API_KEY) {
+  console.warn("Warning: OPENROUTER_API_KEY not set — LLM calls will fail.");
 }
 
 const client = new OpenAI({
-  baseURL: GITHUB_BASE,
-  apiKey: GITHUB_TOKEN
+  baseURL: "https://openrouter.ai/api/v1",
+  apiKey: OPENROUTER_API_KEY,
+  defaultHeaders: {
+    "HTTP-Referer": process.env.SITE_URL || "http://localhost",
+    "X-Title": process.env.SITE_NAME || "Startup Blog Generator",
+  },
 });
 
 // ✅ Prompt builder
@@ -41,33 +45,48 @@ Return JSON only.
 `;
 }
 
+// ✅ Safe JSON Parse
+function safeJsonParse(raw) {
+  let clean = raw.trim();
+
+  // Remove Markdown code fences
+  if (clean.startsWith("```")) {
+    clean = clean.replace(/```(json)?/g, "").trim();
+  }
+
+  try {
+    return JSON.parse(clean);
+  } catch {
+    // Try fallback regex
+    const match = clean.match(/(\[.*\]|\{.*\})/s);
+    if (match) {
+      return JSON.parse(match[0]);
+    }
+    throw new Error("LLM did not return valid JSON. Raw: " + clean.slice(0, 400));
+  }
+}
+
 // ✅ Call LLM
 async function callLLM(prompt, progress = () => {}) {
-  progress("Calling LLM...");
+  progress("Calling OpenRouter LLM...");
   const res = await client.chat.completions.create({
-    model: GITHUB_MODEL,
+    model: "openai/gpt-4.1", // or any other OpenRouter model
     messages: [
-      { role: "system", content: "You only output JSON." },
-      { role: "user", content: prompt }
+      { role: "system", content: "You only output JSON. No extra text." },
+      { role: "user", content: prompt },
     ],
     temperature: 0.2,
     max_tokens: 4000,
-    top_p: 1
+    top_p: 1,
   });
 
   const text = res.choices?.[0]?.message?.content;
   if (!text) throw new Error("Empty LLM response");
 
-  try {
-    return JSON.parse(text);
-  } catch (err) {
-    const m = text.match(/(\[.*\])/s);
-    if (m) return JSON.parse(m[1]);
-    throw new Error("Failed to parse JSON from LLM: " + err.message + " — raw: " + text.slice(0, 400));
-  }
+  return safeJsonParse(text);
 }
 
-// ✅ Chunking algorithm
+// ✅ Chunking
 function chunkArray(arr, size) {
   const chunks = [];
   for (let i = 0; i < arr.length; i += size) {
@@ -76,11 +95,9 @@ function chunkArray(arr, size) {
   return chunks;
 }
 
-// ✅ Generate posts from many articles (with chunking)
+// ✅ Generate Posts
 async function generatePostsFromArticles(items, progress = () => {}) {
   progress("Preparing articles for LLM...");
-
-  // Break into chunks of 30 articles each
   const chunks = chunkArray(items, 30);
   let allPosts = [];
 
@@ -93,9 +110,8 @@ async function generatePostsFromArticles(items, progress = () => {}) {
     }
   }
 
-  // Take the freshest 10 posts only
   progress("Selecting 10 final posts...");
   return allPosts.slice(0, 10);
 }
 
-module.exports = { generatePostsFromArticles };
+export { generatePostsFromArticles };
